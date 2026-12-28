@@ -28,6 +28,8 @@
 
 ;;; Code:
 
+(eval-when-compile (require 'subr-x)) ; For macros thread-{first,last}.
+
 (require 'magit)
 
 ;; For `magit-rebase--todo'.
@@ -433,6 +435,7 @@ without prompting."
   ["Arguments"
    :if-not magit-am-in-progress-p
    ("-3" "Fall back on 3way merge"           ("-3" "--3way"))
+   ("-R" "Reject only failed hunks"          "--reject")
    (magit-apply:-p)
    ("-c" "Remove text before scissors line"  ("-c" "--scissors"))
    ("-k" "Inhibit removal of email cruft"    ("-k" "--keep"))
@@ -683,13 +686,12 @@ START has to be selected from a list of recent commits."
                   commit delay-edit-confirm
                   (seq-some (##string-prefix-p "--rebase-merges" %) args))))
   (if (and commit (not confirm))
-      (let ((process-environment process-environment))
+      (let ((process-environment (copy-sequence process-environment)))
         (when editor
-          (push (concat "GIT_SEQUENCE_EDITOR="
-                        (if (functionp editor)
-                            (funcall editor commit)
-                          editor))
-                process-environment))
+          (setenv "GIT_SEQUENCE_EDITOR"
+                  (if (functionp editor)
+                      (funcall editor commit)
+                    editor)))
         (magit-run-git-sequencer "rebase" "-i" args
                                  (and (not (member "--root" args)) commit)))
     (magit-log-select
@@ -766,7 +768,7 @@ argument, prompt for the first commit to potentially squash into."
   (magit-rebase-interactive-1
       (and-let ((_(not select))
                 (upstream (magit-get-upstream-branch)))
-        (magit-git-string "merge-base" upstream "HEAD"))
+        (magit-merge-base upstream "HEAD"))
       (nconc (list "--autosquash" "--keep-empty") args)
     "Type %p on a commit to squash into it and then rebase as necessary,"
     "true" nil t nil t))
@@ -957,7 +959,7 @@ If no such sequence is in progress, do nothing."
              (insert-file-contents patch nil nil 4096)
              (unless (re-search-forward "^Subject: " nil t)
                (goto-char (point-min)))
-             (buffer-substring (point) (line-end-position)))))
+             (magit--eol-substring))))
       (insert (propertize type 'font-lock-face face)
               ?\s (propertize (file-name-nondirectory patch)
                               'font-lock-face 'magit-hash)

@@ -8,10 +8,10 @@
 ;; Homepage: https://github.com/magit/magit
 ;; Keywords: tools
 
-;; Package-Version: 4.6.0
+;; Package-Version: 4.7.2
 ;; Package-Requires: (
 ;;     (emacs   "28.1")
-;;     (compat  "31.0")
+;;     (compat  "31.1")
 ;;     (cond-let "1.1")
 ;;     (llama    "1.0")
 ;;     (seq      "2.24"))
@@ -48,7 +48,6 @@
 (require 'cond-let)
 (require 'eieio)
 (require 'llama) ; For (##these ...) see M-x describe-function RET # # RET.
-(require 'subr-x)
 
 (defun magit--display-core-upgrade-instructions (package version)
   (display-warning 'magit
@@ -105,7 +104,6 @@ similar defect."
   (magit--display-core-upgrade-instructions 'transient "0.13"))
 
 (require 'cursor-sensor)
-(require 'format-spec)
 
 (eval-when-compile (require 'benchmark))
 
@@ -1219,7 +1217,20 @@ or when INTERACTIVE is non-nil, show the section in the echo area."
   (princ (magit-describe-section-briefly section) stream))
 
 (defun magit-describe-section (section &optional interactive-p)
-  "Show information about the section at point."
+  "Show information about the section at point.
+
+The main purpose of this command is to direct the user to the function
+used to insert the section at point, and to the hook, from which that
+function is called.  This information is useful, for example, if one
+wants to stop displaying a certain section.  Or if one wants to learn
+about related options.
+
+That function may also be responsible for inserting the parent and
+siblings of the section at point.  If that is the case, this command
+identifies that ancestor section, not the actual section at point.
+
+Use `magit-describe-section-briefly' to always identify precisely the
+innermost section at point."
   (interactive (list (magit-current-section) t))
   (let ((inserter-section section))
     (while (and inserter-section (not (oref inserter-section inserter)))
@@ -1842,7 +1853,7 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
 
 (defun magit-section-update-paint (section focused-sections)
   (cl-flet ((paint (highlight)
-              (let ((inhibit-read-only t))
+              (with-silent-modifications
                 (save-excursion
                   (goto-char (oref section start))
                   (magit-section-paint section highlight))))
@@ -1894,18 +1905,19 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
          (message "Enabling long lines shortcuts in %S" (current-buffer))
          (kill-local-variable 'redisplay-highlight-region-function)
          (kill-local-variable 'redisplay-unhighlight-region-function)
+         (setq-local magit-diff-fontify-hunk nil)
+         (setq-local magit-diff-refine-hunk nil)
          (when magit-show-long-lines-warning
            (setq magit-show-long-lines-warning nil)
            (display-warning 'magit (format "\
 Emacs has enabled redisplay shortcuts
 in this buffer because there are lines whose length go beyond
-`long-line-threshold' (%s characters).  As a result, section
-highlighting and the special appearance of the region has been
-disabled.
+`long-line-threshold' (%s characters).
 
-These shortcuts remain enabled, even once there no longer are
-any long lines in this buffer.  To disable them again, kill
-and recreate the buffer.
+Additionally several potentially costly Magit features (such as
+section highlighting) have been disabled.  These features remain
+disabled, even once there no longer are any long lines in this
+buffer.  To enable them again, kill and recreate the buffer.
 
 This message won't be shown for this session again.  To disable
 it for all future sessions, set `magit-show-long-lines-warning'
@@ -1920,7 +1932,7 @@ to nil." (bound-and-true-p long-line-threshold)) :warning)))))
         (point (magit-point)))
     (list (- (line-number-at-pos point)
              (line-number-at-pos start))
-          (- point (line-beginning-position)))))
+          (- point (pos-bol)))))
 
 (cl-defgeneric magit-section-goto-successor ())
 
@@ -2550,7 +2562,11 @@ necessary.  For use as `imenu-default-goto-function' in
 (cl-defgeneric magit-bookmark-get-filename ()
   (or (buffer-file-name) (buffer-name)))
 
-(cl-defgeneric magit-bookmark-get-value (bookmark mode))
+(cl-defgeneric magit-bookmark--store-buffer-values (bookmark mode)
+  "Set MODE-specific properties in BOOKMARK.
+For each variable specified by MODE's `magit-bookmark-variables' property,
+store its buffer-local value in BOOKMARK, using the variable symbol as the
+property name.")
 
 (cl-defgeneric magit-bookmark--get-child-value (section)
   (oref section value))
@@ -2572,8 +2588,10 @@ and the buffer-local values of the variables referenced in its
         (bookmark-prop-set bookmark 'handler  #'magit--handle-bookmark)
         (bookmark-prop-set bookmark 'mode     major-mode)
         (bookmark-prop-set bookmark 'filename (magit-bookmark-get-filename))
+        ;; Default(s) suggested to the user when naming the bookmark.
+        ;; See comment in `bookmark-set-internal'.
         (bookmark-prop-set bookmark 'defaults (list (magit-bookmark-name)))
-        (magit-bookmark-get-value bookmark)
+        (magit-bookmark--store-buffer-values bookmark)
         (bookmark-prop-set
          bookmark 'magit-hidden-sections
          (seq-keep (##and (oref % hidden)

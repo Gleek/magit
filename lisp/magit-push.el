@@ -28,7 +28,15 @@
 
 (require 'magit)
 
-;;; Commands
+;;; Options
+
+(defcustom magit-push-options '("skip-ci" "ci.skip")
+  "Choices offered when setting \"--push-options\" in the push menu."
+  :package-version '(magit . "4.7.0")
+  :group 'magit-commands
+  :type '(repeat string))
+
+;;; Menu
 
 ;;;###autoload(autoload 'magit-push "magit-push" nil t)
 (transient-define-prefix magit-push ()
@@ -39,9 +47,10 @@
    ("-F" "Force"            ("-f" "--force"))
    ("-h" "Disable hooks"    "--no-verify")
    ("-n" "Dry run"          ("-n" "--dry-run"))
-   ("-u" "Set upstream"   "--set-upstream" :level 5)
+   ("-u" "Set upstream"     "--set-upstream" :level 5)
    ("-T" "Include all tags" "--tags")
-   ("-t" "Include related annotated tags" "--follow-tags")]
+   ("-t" "Include related annotated tags" "--follow-tags")
+   ("-o" magit-push:--push-option :level 5)]
   [:if magit-get-current-branch
    :description (##format (propertize "Push %s to" 'face 'transient-heading)
                           (propertize (magit-get-current-branch)
@@ -61,6 +70,16 @@
 
 (defun magit-push-arguments ()
   (transient-args 'magit-push))
+
+(transient-define-infix magit-push:--push-option ()
+  :description "Set push-options"
+  :class 'transient-option
+  :shortarg "-o"
+  :argument "--push-option="
+  :multi-value 'repeat
+  :choices (lambda () magit-push-options))
+
+;;; Commands
 
 (defun magit-git-push (branch target args)
   (run-hooks 'magit-credential-hook)
@@ -127,19 +146,18 @@ the upstream."
               (not (or (magit-get-upstream-branch branch)
                        (magit--unnamed-upstream-p remote merge)
                        (magit--valid-upstream-p remote merge))))
-      (let* ((branches (cl-union (mapcar (##concat % "/" branch)
-                                         (magit-list-remotes))
-                                 (magit-list-remote-branch-names)
-                                 :test #'equal))
-             (upstream (magit-completing-read
-                        (format "Set upstream of %s and push there" branch)
-                        branches nil 'any nil 'magit-revision-history
-                        (or (car (member (magit-remote-branch-at-point) branches))
-                            (car (member "origin/master" branches)))))
-             (upstream* (or (magit-get-tracked upstream)
-                            (magit-split-branch-name upstream))))
-        (setq remote (car upstream*))
-        (setq merge  (cdr upstream*))
+      (let ((upstream (magit-completing-read
+                       (format "Set upstream of %s and push there" branch)
+                       (seq-union (mapcar (##concat % "/" branch)
+                                          (magit-list-remotes))
+                                  (magit-list-remote-branch-names))
+                       nil 'any nil 'magit-revision-history
+                       (or (magit-remote-branch-at-point)
+                           (and$ (magit-primary-remote)
+                                 (magit-main-branch $))))))
+        (pcase-setq `(,remote . ,merge)
+                    (or (magit-get-tracked upstream)
+                        (magit-split-branch-name upstream)))
         (unless (string-prefix-p "refs/" merge)
           ;; User selected a non-existent remote-tracking branch.
           ;; It is very likely, but not certain, that this is the

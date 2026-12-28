@@ -27,6 +27,8 @@
 
 ;;; Code:
 
+(eval-when-compile (require 'subr-x)) ; For macros thread-{first,last}.
+
 (require 'magit-core)
 (require 'git-commit)
 
@@ -207,12 +209,12 @@ keep their distinct foreground colors."
        Refreshing the buffer removes all refinement.  This
        variant is only provided for performance reasons."
   :group 'magit-diff
+  :local 'permanent-only
   :safe (##memq % '(nil t all))
   :type '(choice (const :tag "No refinement" nil)
                  (const :tag "Immediately refine all hunks" all)
                  (const :tag "Refine each hunk when moving to it" t)))
-
-(put 'magit-diff-refine-hunk 'permanent-local t)
+(put 'magit-diff-refine-hunk 'permanent-local t) ;< 31.1
 
 (defcustom magit-diff-fontify-hunk nil
   "Whether to apply syntax highlighting to diff hunks.
@@ -234,12 +236,12 @@ delay.  The plan is to make it asynchronous, probably with the help of
 the new `futur' package, which itself still under heavy development."
   :package-version '(magit . "4.6.0")
   :group 'magit-diff
+  :local 'permanent-only
   :safe (##memq % '(nil t all))
   :type '(choice (const :tag "No fontification" nil)
                  (const :tag "Immediately fontify all hunks" all)
                  (const :tag "Fontify each hunk when moving to it" t)))
-
-(put 'magit-diff-fontify-hunk 'permanent-local t)
+(put 'magit-diff-fontify-hunk 'permanent-local t) ;< 31.1
 
 (defcustom magit-diff-refine-ignore-whitespace smerge-refine-ignore-whitespace
   "Whether to ignore whitespace changes in word-granularity differences."
@@ -559,20 +561,39 @@ a good reason to include a long line in the body sometimes."
                  (integer :tag "Fill if longer than")))
 
 (defcustom magit-revision-filter-files-on-follow nil
-  "Whether to honor file filter if log arguments include --follow.
+  "Whether to honor file filter if log arguments include \"--follow\".
 
-When a commit is displayed from a log buffer, the resulting
-revision buffer usually shares the log's file arguments,
-restricting the diff to those files.  However, there's a
-complication when the log arguments include --follow: if the log
-follows a file across a rename event, keeping the file
-restriction would mean showing an empty diff in revision buffers
-for commits before the rename event.
+When a commit is displayed from a log buffer, the resulting revision
+buffer usually shares the log's file arguments, restricting the diff to
+those files.  However, there's a complication when the log arguments
+include \"--follow\": if the log follows a file across a rename event,
+keeping the file restriction would mean showing an empty diff in
+revision buffers for commits before the rename event.
 
-When this option is nil, the revision buffer ignores the log's
-filter if the log arguments include --follow.  If non-nil, the
-log's file filter is always honored."
+When this option is nil, the revision buffer ignores the log's filter
+if the log arguments include \"--follow\".  If non-nil, the log's file filter
+is always honored."
   :package-version '(magit . "3.0.0")
+  :group 'magit-revision
+  :type 'boolean)
+
+(defcustom magit-revision-use-dedicated-buffers nil
+  "Whether `magit-show-commit' uses a dedicated buffer for each revision.
+
+If this is nil, then each revision is initially displayed in the same
+per-repository buffer.  You can then lock that buffer to the revision;
+if you later display another revision, the locked buffer continues to
+display the same revision as before and the new revision is displayed
+in another buffer.
+
+If this is t, then each revision is displayed in a dedicated buffer.
+A revision buffer is only reused (i.e., raised), if it already displays
+the requested revision.  If you enable this, you will quickly accumulate
+revision buffers and will have to find a way to keep that under control.
+`magit-{blame,log,status}-maybe-update-revision-buffer' also will stop
+working, if this is enabled.  For these reasons it is recommended, that
+you do not enable this."
+  :package-version '(magit . "4.7.0")
   :group 'magit-revision
   :type 'boolean)
 
@@ -1070,7 +1091,8 @@ and `:slant'."
    (magit-diff:--diff-algorithm)
    (magit-diff:--diff-merges)
    (magit-diff:-M)
-   (magit-diff:-C)
+   (magit-diff:-C               :level 5)
+   ("-H" "Detect copies if source unmodified" "--find-copies-harder" :level 5)
    (magit-diff:-R               :level 5)
    (magit-diff:--color-moved    :level 5)
    (magit-diff:--color-moved-ws :level 5)
@@ -1153,14 +1175,25 @@ and `:slant'."
   :class 'transient-option
   :argument "-M"
   :allow-empty t
-  :reader #'transient-read-number-N+)
+  :reader #'magit-read-similarity-index)
 
 (transient-define-argument magit-diff:-C ()
   :description "Detect copies"
   :class 'transient-option
   :argument "-C"
   :allow-empty t
-  :reader #'transient-read-number-N+)
+  :reader #'magit-read-similarity-index)
+
+(defun magit-read-similarity-index (prompt initial-input history)
+  "Read a similarity index.  See \"--find-renames\" in git-diff(1) manpage."
+  (catch 'valid
+    (while t
+      (let ((input (read-from-minibuffer prompt initial-input nil nil history)))
+        (if (string-match-p "\\`[0-9]+%?\\'" input)
+            (throw 'valid input)
+	  (message "Please enter a percentage ending in %%, %s"
+                   "or a fraction, omitting the implied leading \"0.\"")
+	  (sit-for 1))))))
 
 (transient-define-argument magit-diff:--diff-algorithm ()
   :description "Diff algorithm"
@@ -1203,6 +1236,7 @@ and `:slant'."
 
 (defun magit-diff-select-ignore-submodules (&rest _ignored)
   (magit-read-char-case "Ignore submodules " t
+    (?n "[n]one"      "none")
     (?u "[u]ntracked" "untracked")
     (?d "[d]irty"     "dirty")
     (?a "[a]ll"       "all")))
@@ -1395,7 +1429,7 @@ If no DWIM context is found, nil is returned."
       (when interactive
         (deactivate-mark))
       (if mbase
-          (let ((base (magit-git-string "merge-base" revA revB)))
+          (let ((base (magit-merge-base revA revB)))
             (cond
               ((string= (magit-rev-parse revA) base)
                (format "%s..%s" revA revB))
@@ -1492,14 +1526,15 @@ be committed."
   (magit-commit-diff--show))
 
 ;;;###autoload
-(defun magit-diff-buffer-file ()
+(defun magit-diff-buffer-file (&optional unstaged-only)
   "Show diff for the blob or file visited in the current buffer.
+
+Limit the diff to the file or blob.
 
 When the buffer visits a blob, then show the respective commit.
 When the buffer visits a file, then show the differences between
-`HEAD' and the working tree.  In both cases limit the diff to
-the file or blob."
-  (interactive)
+`HEAD' and the working tree, or the index with a prefix argument."
+  (interactive (list current-prefix-arg))
   (require 'magit)
   (if-let ((file (magit-file-relative-name)))
       (if magit-buffer-revision
@@ -1510,7 +1545,9 @@ the file or blob."
         (let ((line (line-number-at-pos))
               (col (current-column)))
           (with-current-buffer
-              (magit-diff-setup-buffer (or (magit-get-current-branch) "HEAD")
+              (magit-diff-setup-buffer (and (not unstaged-only)
+                                            (or (magit-get-current-branch)
+                                                "HEAD"))
                                        nil
                                        (car (magit-diff-arguments))
                                        (list file)
@@ -1543,8 +1580,19 @@ the file or blob."
 ;;;###autoload
 (defun magit-show-commit (rev &optional args files module)
   "Visit the revision at point in another buffer.
-If there is no revision at point or with a prefix argument prompt
-for a revision."
+
+If there is no revision at point, or with a prefix argument, prompt
+for a revision.
+
+By default the same per-repository revision buffer is reused for all
+revision.  When you want to display multiple revisions at the same
+time, you can lock a revision buffer to its value, which prevents it
+from being reused to display another revision.
+
+Alternatively, you can use a dedicated buffer for every revision.
+To do so, enable `magit-revision-use-dedicated-buffers', but only
+after readings its docstring, to make sure you are can live with
+the trade-offs."
   (interactive
     (pcase-let* ((mcommit (magit-section-value-if 'module-commit))
                  (atpoint (or mcommit
@@ -1574,6 +1622,22 @@ for a revision."
                 (col (current-column)))
             (with-current-buffer buf
               (magit-diff--goto-file-position file line col))))))))
+
+;;;###autoload
+(defun magit-show-commit-removing-file (file &optional args)
+  "Show the commit that removed FILE."
+  (interactive
+    (let* ((files (magit-removed-files))
+           (default (magit-file-relative-name))
+           (default (and default (member default files) default)))
+      (list (magit-completing-read "Show commit removing file: "
+                                   files nil nil nil nil default)
+            (car (magit-show-commit--arguments)))))
+  (if-let ((rev (magit-with-toplevel
+                  (magit-git-string "log" "--format=%H" "--diff-filter=D"
+                                    "--full-history" "-n" "1" "--" file))))
+      (magit-show-commit rev args)
+    (error "%s has not been removed" file)))
 
 (defun magit-diff--locate-file-position (file line column &optional parent)
   (and-let*
@@ -1979,7 +2043,7 @@ the Magit-Status buffer for DIRECTORY."
 
 (defun magit-diff-hunk-line (section goto-from)
   (save-excursion
-    (goto-char (line-beginning-position))
+    (goto-char (pos-bol))
     (with-slots (content combined from-ranges from-range to-range) section
       (when (or from-range to-range)
         (when (< (point) content)
@@ -2002,7 +2066,7 @@ the Magit-Status buffer for DIRECTORY."
   (if (or (< (magit-point)
              (oref section content))
           (and (not goto-from)
-               (= (char-after (line-beginning-position)) ?-)))
+               (= (char-after (pos-bol)) ?-)))
       0
     (max 0 (- (+ (current-column) 2)
               (length (oref section value))))))
@@ -2225,7 +2289,7 @@ commit or stash at point, then prompt for a commit."
   "In a Magit-Revision buffer, jump to a section.
 Show a menu to choose a section, unless point is on a file
 heading, or with a prefix argument, in which case behave
-like 'magit-jump-to-diffstat-or-diff'."
+like `magit-jump-to-diffstat-or-diff'."
   [["Jump to"
     ("h" magit-jump-to-revision-headers)
     ("m" magit-jump-to-revision-message)
@@ -2501,9 +2565,12 @@ keymap is the parent of their keymaps."
                (flatten-tree args))
               (magit-git-global-arguments
                (remove "--literal-pathspecs" magit-git-global-arguments)))
-    ;; We need to generate diffs with --ita-visible-in-index so that
+    ;; We need to generate diffs with "--ita-visible-in-index" so that
     ;; `magit-stage' can work with intent-to-add files (see #4026).
-    (unless (equal cmd "merge-tree")
+    ;; When "-C" is used don't add "--ita-visible-in-index" because
+    ;; that renders the former ineffective (see ##5629).
+    (unless (or (equal cmd "merge-tree")
+                (seq-some (##string-prefix-p "-C" %) args))
       (push "--ita-visible-in-index" args))
     (setq args (magit-diff--maybe-add-stat-arguments args))
     (when (any (##string-prefix-p "--color-moved" %) args)
@@ -2568,7 +2635,7 @@ keymap is the parent of their keymaps."
   (when (member "--stat" args)
     (magit-diff-wash-diffstat))
   (when (re-search-forward magit-diff-headline-re limit t)
-    (goto-char (line-beginning-position))
+    (goto-char (pos-bol))
     (magit-wash-sequence (##magit-diff-wash-diff args))
     (insert ?\n)))
 
@@ -2579,16 +2646,16 @@ keymap is the parent of their keymaps."
     ((looking-at "^gpg: ")
      (let (title end)
        (save-excursion
-         (while (looking-at "^gpg: ")
+         (while (looking-at "^\\(gpg: \\|\
+Primary key fingerprint: \\|\
+     Subkey fingerprint: \\)")
            (cond
              ((looking-at "^gpg: Good signature from")
-              (setq title (magit--propertize-face
-                           (buffer-substring (point) (line-end-position))
-                           'magit-signature-good)))
+              (setq title (magit--propertize-face (magit--eol-substring)
+                                                  'magit-signature-good)))
              ((looking-at "^gpg: Can't check signature")
-              (setq title (magit--propertize-face
-                           (buffer-substring (point) (line-end-position))
-                           '(italic bold)))))
+              (setq title (magit--propertize-face (magit--eol-substring)
+                                                  '(italic bold)))))
            (forward-line))
          (setq end (point-marker)))
        (magit-insert-section (signature object title)
@@ -2706,12 +2773,13 @@ keymap is the parent of their keymaps."
                          (t                                     "unmerged")))
            (orig nil)
            (file (or (match-str 2) (match-str 3)))
-           (header (list (buffer-substring-no-properties
-                          (line-beginning-position) (1+ (line-end-position)))))
+           (header (list (buffer-substring-no-properties (pos-bol)
+                                                         (1+ (pos-eol)))))
            (modes nil)
            (rename nil)
-           (binary nil))
-       (magit-delete-line)
+           (binary nil)
+           (beg (point)))
+       (forward-line)
        (while (not (or (eobp)
                        (looking-at magit-diff-headline-re)
                        (looking-at magit-log-heading-re)))
@@ -2730,7 +2798,7 @@ keymap is the parent of their keymaps."
            ((looking-at "copy from \\(.+\\)\ncopy to \\(.+\\)\n")
             (setq orig (match-str 1))
             (setq file (match-str 2))
-            (setq status "new file"))
+            (setq status "copied"))
            ((looking-at "similarity index .+\n"))
            ((looking-at "dissimilarity index .+\n"))
            ((looking-at "index .+\n"))
@@ -2747,12 +2815,13 @@ keymap is the parent of their keymaps."
            ;; TODO Use all combined diff extended headers.
            ((looking-at "mode .+\n"))
            ((error "BUG: Unknown extended header: %S"
-                   (buffer-substring (point) (line-end-position)))))
+                   (magit--eol-substring))))
          ;; These headers are treated as some sort of special hunk.
          (unless (or (string-prefix-p "old mode" (match-str 0))
                      (string-prefix-p "rename"   (match-str 0)))
            (push (match-str 0) header))
-         (magit-delete-match))
+         (goto-char (match-end 0)))
+       (delete-region beg (point))
        (when orig
          (setq orig (magit-decode-git-path orig)))
        (setq file (magit-decode-git-path file))
@@ -2792,7 +2861,8 @@ keymap is the parent of their keymaps."
       (cond ((and binary long-status)
              (format " (%s, binary)" long-status))
             ((or binary long-status)
-             (format " (%s)" (if binary "binary" long-status)))))
+             (format " (%s)" (if binary "binary" long-status))))
+      "\n")
     (when modes
       (magit-insert-section (hunk '(chmod))
         (magit-insert-heading (magit--propertize-face modes 'default))))
@@ -2912,8 +2982,7 @@ function errors."
 
 (defun magit-diff-wash-hunk ()
   (when (looking-at "^@\\{2,\\} \\(.+?\\) @\\{2,\\}\\(?: \\(.*\\)\\)?")
-    (let* ((heading  (match-str 0))
-           (ranges   (mapcar
+    (let* ((ranges   (mapcar
                       (lambda (str)
                         (let ((range
                                (mapcar #'string-to-number
@@ -2925,17 +2994,17 @@ function errors."
                       (split-string (match-str 1))))
            (about    (match-str 2))
            (combined (length= ranges 3))
-           (value    (cons about ranges)))
-      (magit-delete-line)
+           (value    (cons about ranges))
+           (beg      (point)))
       (magit-insert-section
           ( hunk value nil
             :combined combined
             :from-range (if combined (butlast ranges) (car ranges))
             :to-range (car (last ranges))
             :about about)
-        (magit-insert-heading
-          (propertize (concat heading "\n")
-                      'font-lock-face 'magit-diff-hunk-heading))
+        (forward-line)
+        (put-text-property beg (point) 'font-lock-face 'magit-diff-hunk-heading)
+        (magit-insert-heading)
         (while (not (or (eobp) (looking-at "^[^-+\s\\]")))
           (forward-line))))
     t))
@@ -2985,7 +3054,8 @@ Staging and applying changes is documented in info node
      '("--stat" "--no-ext-diff"))
 
 (defun magit-revision-setup-buffer (rev args files)
-  (magit-setup-buffer #'magit-revision-mode nil
+  (magit-setup-buffer #'magit-revision-mode
+      magit-revision-use-dedicated-buffers
     (magit-buffer-revision rev)
     (magit-buffer-diff-range (format "%s^..%s" rev rev))
     (magit-buffer-diff-type 'committed)
@@ -3141,7 +3211,7 @@ or a ref which is not a branch, then it inserts nothing."
     (when magit-revision-fill-summary-line
       (let ((fill-column (min magit-revision-fill-summary-line
                               (window-width (get-buffer-window nil t)))))
-        (fill-region (point) (line-end-position))))
+        (fill-region (point) (pos-eol))))
     (run-hook-wrapped 'magit-revision-wash-message-hook
                       (lambda (fn) (prog1 nil (save-excursion (funcall fn)))))
     (buffer-string)))
@@ -3354,7 +3424,7 @@ Refer to user option `magit-revision-insert-related-refs-display-alist'."
                                           (or branch "HEAD")))
     (magit-insert-section (diffbuf)
       (magit--insert-diff t
-        "merge-tree" (magit-git-string "merge-base" head magit-buffer-revision)
+        "merge-tree" (magit-merge-base head magit-buffer-revision)
         head magit-buffer-revision))))
 
 (cl-defmethod magit-buffer-value (&context (major-mode magit-merge-preview-mode))
@@ -3374,7 +3444,7 @@ It the SECTION has a different type, then do nothing."
   (nconc (cl-call-next-method)
          (and (region-active-p)
               (progn
-                (goto-char (line-beginning-position))
+                (goto-char (pos-bol))
                 (when  (looking-at "^[-+]") (forward-line))
                 (while (looking-at "^[ @]") (forward-line))
                 (let ((beg (magit-point)))
@@ -3384,8 +3454,8 @@ It the SECTION has a different type, then do nothing."
                            (while (looking-at "^[-+]") (forward-line))
                            (while (looking-at "^ ")    (forward-line))
                            (forward-line -1)
-                           (regexp-quote (buffer-substring-no-properties
-                                          beg (line-end-position))))
+                           (regexp-quote
+                            (buffer-substring-no-properties beg (pos-eol))))
                           (t))))))))
 
 (cl-defmethod magit-section-goto-successor ((section magit-hunk-section)
@@ -3627,7 +3697,7 @@ actually a `diff' but a `diffstat' section."
     (forward-line)
     (while (< (point) end)
       (let ((bol (point))
-            (eol (line-end-position))
+            (eol (pos-eol))
             (sign-face nil)
             (line-face nil))
         (when (and magit-diff-hide-trailing-cr-characters
@@ -3725,7 +3795,7 @@ actually a `diff' but a `diffstat' section."
     (forward-char (if merging 2 1))
     (while (= (char-after) ?\t)
       (put-text-property (point) (1+ (point))
-                         'display (list (list 'space :width width)))
+                         'display (list 'space :width width))
       (forward-char))))
 
 (defun magit-diff-paint-whitespace (merging line-type diff-type)
@@ -3980,8 +4050,7 @@ last (visual) lines of the region."
               'display (list 'space :align-to
                              `(+ (0 . right)
                                  ,(min (window-hscroll)
-                                       (- (line-end-position)
-                                          (line-beginning-position)))))
+                                       (- (pos-eol) (pos-bol)))))
               ;; This prevents the cursor from being rendered at the
               ;; edge of the window.
               'cursor t))

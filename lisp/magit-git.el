@@ -26,9 +26,10 @@
 
 ;;; Code:
 
+(eval-when-compile (require 'subr-x)) ; For macros thread-{first,last}.
+
 (require 'magit-base)
 
-(require 'format-spec)
 (require 'server)
 
 ;; From `magit-branch'.
@@ -98,6 +99,8 @@ this."
 
 (defun magit--early-process-lines (program &rest args)
   "Only used to initialize custom options."
+  ;; `magit-process-environment' isn't defined yet
+  ;; and uses this function, so it cannot be used here.
   (let ((process-environment
          (append magit-git-environment process-environment)))
     (ignore-error file-missing
@@ -163,7 +166,8 @@ run by the Git hooks `post-commit', `post-merge' and `post-rewrite'.
 Use `magit-user-githook-file' (which see) to define additional hooks.
 
 Git hooks can only run Lisp hooks, if Magit invokes Git asynchronously
-and on the local machine, and at least Git v2.54.0 is used."
+and on the local machine, `with-editor-emacsclient-executable' is set,
+and at least Git v2.54.0 is used."
   :package-version '(magit . "4.6.0")
   :group 'magit-process
   :type 'boolean)
@@ -346,7 +350,16 @@ See info node `(magit)Debugging Tools' for more information."
   (message "Additional reporting of Git errors %s"
            (if magit-git-debug "enabled" "disabled")))
 
-(defvar magit--refresh-cache nil)
+(defvar magit--refresh-cache nil
+  "Cache used during refreshes and other expensive operations.
+
+If non-nil, this has the form ((HITS . COUNT) . ENTRIES).  HITS is how
+many times any of the cached ENTRIES were accessed.  COUNT is the number
+of ENTRIES.  Each entry has the form (KEY . VALUE).  KEY can have one
+of two forms (TOPDIR . ARGUMENTS) or (TOPDIR . ACTION).  TOPDIR is the
+top-level directory of a repository.  ARGUMENTS are arguments to git.
+ACTION is a symbol identifying an action other than calling git.  VALUE
+is the cached value.")
 
 (defmacro magit--with-refresh-cache (key &rest body)
   (declare (indent 1) (debug (form body)))
@@ -354,13 +367,16 @@ See info node `(magit)Debugging Tools' for more information."
         (hit (gensym)))
     `(if magit--refresh-cache
          (let ((,k ,key))
+           (unless (zerop (recursion-depth))
+             (setq magit--refresh-cache nil))
            (if-let ((,hit (assoc ,k (cdr magit--refresh-cache))))
                (progn (incf (caar magit--refresh-cache))
                       (cdr ,hit))
-             (incf (cdar magit--refresh-cache))
              (let ((value ,(macroexp-progn body)))
-               (push (cons ,k value)
-                     (cdr magit--refresh-cache))
+               (when (zerop (recursion-depth))
+                 (incf (cdar magit--refresh-cache))
+                 (push (cons ,k value)
+                       (cdr magit--refresh-cache)))
                value)))
        ,@body)))
 
@@ -392,17 +408,35 @@ kludge to fix an unusable value of `shell-file-name'."
        ,@body)))
 
 (defmacro magit--with-temp-process-buffer (&rest body)
-  "Like `with-temp-buffer', but always propagate `process-environment'.
-When that var is buffer-local in the calling buffer, it is not
-propagated by `with-temp-buffer', so we explicitly ensure that
-happens, so that processes will be invoked consistently.  BODY is
-as for that macro."
+  "Like `with-temp-buffer', but propagate `process-environment' binding.
+
+When that variable is buffer-local in the previously current buffer,
+it is not propagated by `with-temp-buffer', so we explicitly ensure
+that happens, so that processes are invoked consistently.  BODY is
+as for that macro.
+
+Note that itself Magit does not ever make this variable buffer-local.
+This macro only exists to cope with third-party code doing that."
   (declare (indent 0) (debug (body)))
-  (let ((p (gensym)))
-    `(let ((,p process-environment))
-       (with-temp-buffer
-         (setq-local process-environment ,p)
-         ,@body))))
+  (static-if (fboundp 'buffer-local-toplevel-value)
+      (let ((top (make-symbol "def"))
+            (let (make-symbol "let")))
+        `(let ((,top (condition-case nil
+                         (buffer-local-toplevel-value 'process-environment)
+                       (void-variable
+                        (default-toplevel-value 'process-environment))))
+               (,let process-environment))
+           (with-temp-buffer
+             (setq-local process-environment ,top)
+             (let ((process-environment ,let))
+               ,@body))))
+    (when (fboundp 'buffer-local-toplevel-value)
+      (error "Magit needs to be recompiled"))
+    (let ((env (make-symbol "env")))
+      `(let ((,env process-environment))
+         (with-temp-buffer
+           (let ((process-environment ,env))
+             ,@body))))))
 
 (defsubst magit-git-executable ()
   "Return value of `magit-git-executable' or `magit-remote-git-executable'.
@@ -502,8 +536,7 @@ still subject to major changes."
             (and (not (bobp))
                  (progn
                    (goto-char (point-min))
-                   (buffer-substring-no-properties
-                    (point) (line-end-position))))
+                   (magit--eol-substring)))
           (let ((buf (current-buffer)))
             (with-current-buffer (magit-process-buffer t)
               (magit-process-insert-section default-directory
@@ -527,7 +560,7 @@ ignore `magit-git-debug'."
       (magit-process-git (list t nil) args)
       (unless (bobp)
         (goto-char (point-min))
-        (buffer-substring-no-properties (point) (line-end-position))))))
+        (magit--eol-substring)))))
 
 (defun magit-git-output (&rest args)
   "Execute Git with ARGS, returning its output."
@@ -584,7 +617,7 @@ insert the run command and stderr into the process buffer."
       (let (log)
         (unwind-protect
             (let (exit errmsg)
-              (setq log (make-temp-file "magit-stderr"))
+              (setq log (make-nearby-temp-file "magit-stderr"))
               (delete-file log)
               (setq exit (magit-process-git (list t log) args))
               (when (or (> exit 0) (eq magit-git-debug 'include-success))
@@ -637,7 +670,7 @@ want, then use `magit-git-string-ng' instead."
            (not (bobp))
            (progn
              (goto-char (point-min))
-             (buffer-substring-no-properties (point) (line-end-position)))))))
+             (magit--eol-substring))))))
 
 (defun magit-git-lines (&rest args)
   "Execute Git with ARGS, returning its output as a list of lines.
@@ -736,7 +769,7 @@ executable."
 Raise an error if Git cannot be found, if it exits with a
 non-zero status, or the output does not have the expected
 format."
-  (magit--with-refresh-cache default-directory
+  (magit--with-refresh-cache (list default-directory)
     (let ((host (file-remote-p default-directory)))
       (or (cdr (assoc host magit--host-git-version-cache))
           (magit--with-temp-process-buffer
@@ -917,6 +950,7 @@ Also see `magit-git-config-p'."
                 (expand-file-name (or file default-directory))))
           (previous nil))
       (while (not (file-accessible-directory-p dir))
+        ;; Do not use file-name-parent-directory.
         (setq dir (file-name-directory (directory-file-name dir)))
         (when (equal dir previous)
           (throw 'unsafe-default-dir nil))
@@ -934,18 +968,24 @@ Also see `magit-git-config-p'."
   (and$ (magit-gitdir)
         (if path (expand-file-name (convert-standard-filename path) $) $)))
 
-(defun magit-gitdir (&optional directory)
+(defun magit-gitdir (&optional directory common)
   "Return the absolute and resolved path of the .git directory.
 
 If the `GIT_DIR' environment variable is defined, return that.
 Otherwise return the .git directory for DIRECTORY, or if that is
 nil, then for `default-directory' instead.  If the directory is
-not located inside a Git repository, then return nil."
+not located inside a Git repository, then return nil.
+
+For a linked worktree, the worktree-specific .git directory is returned
+by default.  If COMMON is non-nil, return the `GIT_COMMON_DIR'
+environment variable, if defined.  Otherwise return the common .git
+directory, falling back to the main .git directory when DIRECTORY does
+not belong to a linked worktree."
   (let ((default-directory (or directory default-directory)))
     (magit--with-refresh-cache (list default-directory 'magit-gitdir)
       (magit--with-safe-default-directory nil
         (and-let*
-            ((dir (magit-rev-parse-safe "--git-dir"))
+            ((dir (magit-rev-parse-safe (if common "--git-common-dir" "--git-dir")))
              (dir (file-name-as-directory (magit-expand-git-file-name dir))))
           (if (file-remote-p dir)
               dir
@@ -1026,7 +1066,6 @@ tree, then it is not possible to avoid returning the truename."
                               (magit-expand-git-file-name gitdir))
                     (expand-file-name gitdir)))]
          (cond-let*
-           ((magit-bare-repo-p) gitdir)
            ;; Return the linked working tree, if any.
            ([link (expand-file-name "gitdir" gitdir)]
             [wtree (and (file-exists-p link)
@@ -1036,12 +1075,26 @@ tree, then it is not possible to avoid returning the truename."
             ;; exist that contain such a file.  See #2364.
             [_(not (equal wtree ".git"))]
             (file-name-directory (expand-file-name wtree default-directory)))
+           ;; Keep the bare repo check after the linked working tree
+           ;; check.  See #5636.
+           ((magit-bare-repo-p) gitdir)
            ;; The working directory may not be the parent
            ;; directory of .git if it was set up with
            ;; "git init --separate-git-dir".  See #2955.
            ((car (rassoc gitdir magit--separated-gitdirs)))
+           ;; We might be inside the nested gitdir of a submodule.
+           ([parts (nreverse (file-name-split gitdir))]
+            [_(equal (nth 2 parts) "modules")]
+            [_(equal (nth 3 parts) ".git")]
+            [default-directory (file-name-parent-directory gitdir)]
+            [default-directory (magit-toplevel)]
+            [path (magit-git-string "config" "-f" ".gitmodules"
+                                    (format "submodule.%s.path" (nth 1 parts)))]
+            [default-directory (expand-file-name path)]
+            [_(file-equal-p (magit-gitdir) gitdir)]
+            default-directory)
            ;; Step outside the control directory to enter the working tree.
-           ((file-name-directory (directory-file-name gitdir)))))))))
+           ((file-name-parent-directory gitdir))))))))
 
 (defun magit--toplevel-safe ()
   (or (magit-toplevel)
@@ -1241,6 +1294,13 @@ See also `magit-untracked-files'."
 
 (defun magit-stashed-files (stash)
   (magit-git-items "stash" "show" "-z" "--name-only" stash))
+
+(defun magit-removed-files ()
+  (seq-difference (delete-consecutive-dups
+                   (sort (magit-git-items "log" "-z" "--format="
+                                          "--name-only" "--diff-filter=D")
+                         #'string<))
+                  (magit-list-files)))
 
 (defun magit-skip-worktree-files (&rest args)
   (seq-keep (##and (= (aref % 0) ?S)
@@ -1468,12 +1528,15 @@ are considered."
   (not (magit-module-worktree-p module)))
 
 (defun magit-ignore-submodules-p (&optional return-argument)
-  (or (cl-find-if (##string-prefix-p "--ignore-submodules" %)
-                  magit-buffer-diff-args)
-      (and$ (magit-get "diff.ignoreSubmodules")
-            (if return-argument
-                (concat "--ignore-submodules=" $)
-              (concat "diff.ignoreSubmodules=" $)))))
+  (or (and-let* ((arg (cl-find-if (##string-prefix-p "--ignore-submodules" %)
+                                  magit-buffer-diff-args))
+                 (_(not (equal arg "--ignore-submodules=none"))))
+        arg)
+      (and-let* ((val (magit-get "diff.ignoreSubmodules"))
+                 (_(not (equal val "none"))))
+        (if return-argument
+            (concat "--ignore-submodules=" val)
+          (concat "diff.ignoreSubmodules=" val)))))
 
 ;;; Revisions and References
 
@@ -1532,6 +1595,15 @@ However, if REV is nil or has the form \":/TEXT\", return REV itself."
         ((string-prefix-p ":/" rev) rev)
         ((concat rev "^{commit}"))))
 
+(defun magit-merge-base (a b &rest args)
+  "Return the merge-base of commits A and B.
+Optional ARGS are additional argument to \"git merge-base\"."
+  (magit-git-string "merge-base" args a b))
+
+(defun magit-rev-ancestor-p (a b)
+  "Return non-nil if commit A is an ancestor of commit B."
+  (magit-git-success "merge-base" "--is-ancestor" a b))
+
 (defun magit-rev-equal (a b)
   "Return t if there are no differences between the commits A and B."
   (magit-git-success "diff" "--quiet" a b))
@@ -1541,10 +1613,6 @@ However, if REV is nil or has the form \":/TEXT\", return REV itself."
   (and-let ((a (magit-commit-oid a t))
             (b (magit-commit-oid b t)))
     (equal a b)))
-
-(defun magit-rev-ancestor-p (a b)
-  "Return non-nil if commit A is an ancestor of commit B."
-  (magit-git-success "merge-base" "--is-ancestor" a b))
 
 (defun magit-rev-head-p (rev)
   "Return t if REV can be dereferences as the `HEAD' commit."
@@ -1778,6 +1846,11 @@ to, or to some other symbolic-ref that points to the same ref."
                (funcall predicate module))
            module))))
 
+(defun magit-repository-at-point ()
+  (or (magit-module-at-point)
+      (and (derived-mode-p 'magit-repolist-mode)
+           (tabulated-list-get-id))))
+
 (defun magit-get-current-branch ()
   "Return the refname of the currently checked out branch.
 Return nil if no branch is currently checked out."
@@ -1789,7 +1862,7 @@ Given as a number of seconds.")
 
 (defun magit-get-previous-branch ()
   "Return the refname of the previously checked out branch.
-Return nil if no branch can be found in the `HEAD' reflog
+Return nil if no branch can be found in the `HEAD' reflog,
 which is different from the current branch and still exists.
 The amount of time spent searching is limited by
 `magit-get-previous-branch-timeout'."
@@ -1935,10 +2008,9 @@ according to the branch type."
         (magit--propertize-face remote 'magit-branch-remote))))
 
 (defun magit-get-push-remote (&optional branch)
-  (and-let ((remote
-             (or (and (or branch (setq branch (magit-get-current-branch)))
-                      (magit-get "branch" branch "pushRemote"))
-                 (magit-get "remote.pushDefault"))))
+  (and-let* ((branch (or branch (magit-get-current-branch)))
+             (remote (or (magit-get "branch" branch "pushRemote")
+                         (magit-get "remote.pushDefault"))))
     (magit--propertize-face remote 'magit-branch-remote)))
 
 (defun magit-get-push-branch (&optional branch verify)
@@ -1956,16 +2028,11 @@ according to the branch type."
                (magit-rev-verify target))
            (magit--propertize-face target 'magit-branch-remote)))))
 
-(defun magit-get-@{push}-branch (&optional branch)
-  (and-let* ((branch (magit-ref-abbrev (or branch (magit-get-current-branch))))
-             (target (magit-ref-fullname (concat branch "@{push}"))))
-    (magit-ref-abbrev target)))
-
 (defun magit-get-remote (&optional branch)
-  (and (or branch (setq branch (magit-get-current-branch)))
-       (let ((remote (magit-get "branch" branch "remote")))
-         (and (not (equal remote "."))
-              remote))))
+  (and-let* ((branch (or branch (magit-get-current-branch)))
+             (remote (magit-get "branch" branch "remote"))
+             (_(not (equal remote "."))))
+    remote))
 
 (defun magit-get-some-remote (&optional branch)
   (or (magit-get-remote branch)
@@ -2330,12 +2397,12 @@ specified using `core.worktree'."
                       (setf (nth 2 worktree) (magit-rev-parse "HEAD"))
                       (setf (nth 3 worktree) (magit-get-current-branch)))
                      ((setf (nth 3 worktree) t)))))
-            ((string-equal line "detached")
+            ((string-equal "detached" line)
              (setf (nth 4 worktree) t))
-            ((string-prefix-p line "locked")
+            ((string-prefix-p "locked" line)
              (setf (nth 5 worktree)
                    (if (> (length line) 6) (substring line 7) t)))
-            ((string-prefix-p line "prunable")
+            ((string-prefix-p "prunable" line)
              (setf (nth 6 worktree)
                    (if (> (length line) 8) (substring line 9) t)))))
     (nreverse worktrees)))
@@ -2364,7 +2431,9 @@ Signal an error if STRING is not a string."
   "Return t if STRING is a local branch.
 Signal an error if STRING is not a string."
   (cl-assert (stringp string))
-  (magit-git-success "show-ref" "--quiet" "--branches" string))
+  (magit-git-success "show-ref" "--quiet"
+                     (if (magit-git-version>= "2.46") "--branches" "--heads")
+                     string))
 
 (defun magit-remote-branch-p (string)
   "Return t if STRING is a remote-tracking branch, nil otherwise.
@@ -2409,28 +2478,39 @@ Signal an error if STRING is not a string."
 
 (defvar magit-main-branch-names
   '("main" "master" "trunk" "development")
-  "Branch names reserved for use by the primary branch.
+  "Branch names intended to be used for the primary branch.
 Use function `magit-main-branch' to get the name actually used in
 the current repository.")
 
 (defvar magit-long-lived-branches
   (append magit-main-branch-names (list "maint" "next"))
-  "Branch names reserved for use by long lived branches.")
+  "Branch names intended to be used for long lived branches.")
 
-(defun magit-main-branch ()
+(defun magit-main-branch (&optional remote)
   "Return the main branch.
 
 If a branch exists whose name matches `init.defaultBranch', then
 that is considered the main branch.  If no branch by that name
 exists, then the branch names in `magit-main-branch-names' are
 tried in order.  The first branch from that list that actually
-exists in the current repository is considered its main branch."
-  (let ((branches (magit-list-local-branch-names)))
-    (seq-find (##member % branches)
-              (delete-dups
-               (delq nil
-                     (cons (magit-get "init.defaultBranch")
-                           magit-main-branch-names))))))
+exists in the current repository is considered its main branch.
+
+If optional REMOTE is non-nil, return its default branch.  If the
+symbolic ref \"refs/remotes/<REMOTE>/HEAD\" exists, return the branch
+it refers to, else use the same heuristic as when determining the
+local default."
+  (or (and remote
+           (magit-git-string "symbolic-ref" "--short"
+                             (format "refs/remotes/%s/HEAD" remote)))
+      (let* ((branches (if remote
+                           (magit-list-remote-branch-names remote t)
+                         (magit-list-local-branch-names)))
+             (branch (seq-find (##member % branches)
+                               (delete-dups
+                                (delq nil
+                                      (cons (magit-get "init.defaultBranch")
+                                            magit-main-branch-names))))))
+        (if (and remote branch) (concat remote "/" branch) branch))))
 
 (defun magit-rev-diff-count (a b &optional first-parent)
   "Return the commits in A but not B and vice versa.
@@ -2703,7 +2783,7 @@ and this option only controls what face is used.")
       (setq end (magit--abbrev-if-oid end)))
     (pcase sep
       (".."  (cons beg end))
-      ("..." (and$ (magit-git-string "merge-base" beg end)
+      ("..." (and$ (magit-merge-base beg end)
                    (cons (if abbrev (magit-rev-abbrev $) $)
                          end))))))
 
@@ -3013,20 +3093,24 @@ out.  Only existing branches can be selected."
          (car (member (magit-get-previous-branch) branches))))))
 
 (defun magit-read-starting-point (prompt &optional branch default)
-  (or (magit-completing-read
-       (concat prompt
-               (and branch
-                    (if (bound-and-true-p ivy-mode)
-                        ;; Ivy-mode strips faces from prompt.
-                        (format  " `%s'" branch)
-                      (concat " " (magit--propertize-face
-                                   branch 'magit-branch-local))))
-               " starting at")
-       (nconc (list "HEAD")
-              (magit-list-refnames)
-              (directory-files (magit-gitdir) nil "_HEAD\\'"))
-       nil 'any nil 'magit-revision-history
-       (or default (magit--default-starting-point)))
+  (or (minibuffer-with-setup-hook #'magit--minibuf-default-add-commit
+        (magit-completing-read
+         (concat prompt
+                 (and branch
+                      (if (bound-and-true-p ivy-mode)
+                          ;; Ivy-mode strips faces from prompt.
+                          (format  " `%s'" branch)
+                        (concat " " (magit--propertize-face
+                                     branch 'magit-branch-local))))
+                 " starting at")
+         (let ((refnames (magit-list-refnames)))
+           (when-let ((upstream (magit-get-upstream-branch)))
+             (setq refnames (cons upstream (delete upstream refnames))))
+           (nconc refnames
+                  (list "HEAD")
+                  (directory-files (magit-gitdir) nil "_HEAD\\'")))
+         nil 'any nil 'magit-revision-history
+         (or default (magit--default-starting-point))))
       (user-error "Nothing selected")))
 
 (defun magit--default-starting-point ()

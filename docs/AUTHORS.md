@@ -48,6 +48,7 @@ All Contributors
 - Alex Kost
 - Alex Kreisher
 - Alex Ott
+- Alex Romine
 - Allen Li
 - Andrea Alberti
 - Andreas Fuchs
@@ -149,6 +150,7 @@ All Contributors
 - Eyal Soha
 - Fabian Wiget
 - Felix Geller
+- Felix Lange
 - Felix Yan
 - Feng Li
 - Florian Ragwitz
@@ -168,6 +170,7 @@ All Contributors
 - Greg Sexton
 - Greg Steuck
 - Guillaume Martres
+- HaiYing Wang
 - Hannu Koivisto
 - Hans-Peter Deifel
 - hokomo
@@ -248,6 +251,7 @@ All Contributors
 - Luke Amdor
 - Magnar Sveen
 - Magnus Malm
+- Mahmoud Nagy Adam
 - Mak Kolybabi
 - Manuel Vázquez Acosta
 - Marcel Wolf
@@ -310,6 +314,7 @@ All Contributors
 - Pedro Ribeiro Mendes Júnior
 - Pekka Pessi
 - Pengji Zhang
+- Perry Fraser
 - Peter Eisentraut
 - Peter Jaros
 - Peter J. Weisberg
@@ -336,6 +341,7 @@ All Contributors
 - Ramkumar Ramachandra
 - Remco van 't Veer
 - Rémi Vanicat
+- Renato Ferreira
 - René Stadler
 - Richard Kim
 - Richard Sent
@@ -406,6 +412,7 @@ All Contributors
 - Tsuyoshi Kitamoto
 - Tunc Uzlu
 - Ulrich Müller
+- Umar Ahmad
 - Vineet Naik
 - Vitaly Ostashov
 - Vladimir Ivanov
@@ -415,6 +422,7 @@ All Contributors
 - Wei Huang
 - Wilfred Hughes
 - Win Treese
+- Wojciech Graj
 - Wojciech Siewierski
 - Wouter Bolsterlee
 - X4lldux

@@ -496,7 +496,7 @@ modes is toggled, then this mode also gets toggled automatically.
   (let (chunk revinfo)
     (unless (looking-at "^\\(.\\{40,\\}\\) \\([0-9]+\\) \\([0-9]+\\) \\([0-9]+\\)")
       (error "Blaming failed due to unexpected output: %s"
-             (buffer-substring-no-properties (point) (line-end-position))))
+             (magit--eol-substring)))
     (with-slots (orig-rev orig-file prev-rev prev-file)
         (setq chunk (magit-blame-chunk
                      :orig-rev                     (match-str 1)
@@ -583,10 +583,10 @@ modes is toggled, then this mode also gets toggled automatically.
         (incf line)))))
 
 (defun magit-blame--make-margin-overlay (chunk revinfo line)
-  (let* ((end (line-end-position))
+  (let* ((end (pos-eol))
          ;; If possible avoid putting this on the first character
          ;; of the line to avoid a conflict with the line overlay.
-         (beg (min (1+ (line-beginning-position)) end))
+         (beg (min (1+ (pos-bol)) end))
          (ov  (make-overlay beg end)))
     (overlay-put ov 'magit-blame-chunk chunk)
     (overlay-put ov 'magit-blame-revinfo revinfo)
@@ -665,7 +665,7 @@ modes is toggled, then this mode also gets toggled automatically.
                 ;; `magit-blame--make-margin-overlay'.  For empty
                 ;; lines it is not possible to show both overlays
                 ;; without the line being too high.
-                (not (= (point) (line-end-position)))))
+                (not (= (point) (pos-eol)))))
           magit-blame-separator))))
 
 (defun magit-blame--update-highlight-overlay (ov)
@@ -819,16 +819,16 @@ not turn on `read-only-mode'."
 (defun magit-blame--pre-blame-assert (type)
   (unless (magit-toplevel)
     (magit--not-inside-repository-error))
-  (if (and magit-blame-mode
-           (eq type magit-blame-type))
-      (if-let ((chunk (magit-current-blame-chunk)))
-          (unless (oref chunk prev-rev)
-            (user-error "Chunk has no further history"))
-        (user-error "Still blaming, commit data not available yet"))
-    (unless (magit-file-relative-name nil (not magit-buffer-file-name))
-      (if buffer-file-name
-          (user-error "Buffer isn't visiting a tracked file")
-        (user-error "Buffer isn't visiting a file")))))
+  (cond ((and magit-blame-mode
+              (eq type magit-blame-type))
+         (if-let ((chunk (magit-current-blame-chunk)))
+             (unless (oref chunk prev-rev)
+               (user-error "Chunk has no further history"))
+           (message "Still blaming, commit data not available yet")))
+        ((not (magit-file-relative-name nil (not magit-buffer-file-name)))
+         (if buffer-file-name
+             (user-error "Buffer isn't visiting a tracked file")
+           (user-error "Buffer isn't visiting a file")))))
 
 (defun magit-blame--pre-blame-setup (type)
   (when magit-blame-mode
@@ -940,7 +940,7 @@ instead of the hash, like `kill-ring-save' would."
       (call-interactively #'copy-region-as-kill)
     (kill-new (message "%s" (oref (magit-current-blame-chunk) orig-rev)))))
 
-;;; Popup
+;;; Menu
 
 ;;;###autoload(autoload 'magit-blame "magit-blame" nil t)
 (transient-define-prefix magit-blame ()

@@ -215,6 +215,7 @@ has to be used to view and change branch related variables."
 (transient-define-prefix magit-branch (branch)
   "Add, configure or remove a branch."
   :man-page "git-branch"
+  :refresh-suffixes t
   [:if (##and magit-branch-direct-configure (transient-scope))
    :description (##concat
                  (propertize "Configure " 'face 'transient-heading)
@@ -230,12 +231,14 @@ has to be used to view and change branch related variables."
    ("B" "Update default branch" magit-update-default-branch
     :inapt-if-not magit-get-some-remote)]
   ["Arguments"
+   (6 "-m" "Automatically merge conflicting local modifications" "--merge")
    (7 "-r" "Recurse submodules when checking out an existing branch"
       "--recurse-submodules")]
   [["Checkout"
     ("b" "branch/revision"   magit-checkout)
     ("l" "local branch"      magit-branch-checkout)
-    (6 "o" "new orphan"      magit-branch-orphan)]
+    (6 "o" "new orphan"      magit-branch-orphan)
+    (0 "r" "remote ref"      magit-checkout-remote-ref)]
    [""
     ("c" "new branch"        magit-branch-and-checkout)
     ("s" "new spin-off"      magit-branch-spinoff)
@@ -387,7 +390,8 @@ when using `magit-branch-and-checkout'."
      (magit--checkout branch (magit-branch-arguments))
      (magit-refresh))
     (t
-     (when (magit-anything-modified-p t)
+     (when (and (magit-anything-modified-p t)
+                (not (transient-arg-value "--merge" (magit-branch-arguments))))
        (user-error "Cannot checkout when there are uncommitted changes"))
      (magit-run-git-async "checkout" (magit-branch-arguments)
                           "-b" branch start-point)
@@ -425,6 +429,35 @@ when using `magit-branch-and-checkout'."
   "Create and checkout an orphan BRANCH with contents from revision START-POINT."
   (interactive (magit-branch-read-args "Create and checkout orphan branch"))
   (magit-run-git "checkout" "--orphan" branch start-point))
+
+;;;###autoload
+(defun magit-checkout-remote-ref (remote ref)
+  "Checkout reference REF from REMOTE.
+
+This command queries the REMOTE for a list of its references.  After
+the user has selected on of them, it fetches just that, and finally
+it checks out \"FETCH_HEAD\", which now refers to the same commit as
+REF does on REMOTE.
+
+This is only useful if you usually only fetch a subset of the refs
+from REMOTE.  Otherwise it is better to use `magit-checkout', as
+that avoids a round-trip."
+  (declare (interactive-only magit-call-git))
+  (interactive
+    (let ((remote (magit-read-remote "Checkout ref from remote" nil t)))
+      (list remote
+            (magit-completing-read
+             "Fetch and checkout ref"
+             (prog2 (message "Fetching list of remote refs...")
+                 (magit-remote-list-refs remote)
+               (message "Fetching list of remote refs...done"))))))
+  (magit-run-git-async "fetch" remote ref)
+  (set-process-sentinel
+   magit-this-process
+   (lambda (process _event)
+     (when (memq (process-status process) '(exit signal))
+       (magit--checkout "FETCH_HEAD")
+       (magit-refresh)))))
 
 (defun magit-branch-read-args (prompt &optional default-start)
   (cond-let
@@ -553,7 +586,7 @@ from the source branch's upstream, then an error is raised."
                   (setq base
                         (if from
                             (concat from "^")
-                          (magit-git-string "merge-base" current tracked)))
+                          (magit-merge-base current tracked)))
                   (not (magit-rev-eq base current)))
          (if checkout
              (magit-call-git "update-ref" "-m"
@@ -655,8 +688,8 @@ prompt is confusing."
             (format "These %s names are" len))
            ((format "%s of these names are" len))))))
     (cond
-      ((string-match "^refs/remotes/\\([^/]+\\)" (car refs))
-       (let* ((remote (match-str 1 (car refs)))
+      ((string-prefix-p "refs/remotes/" (car refs))
+       (let* ((remote (car (magit-split-branch-name (substring (car refs) 13))))
               (offset (1+ (length remote))))
          (cond
            ((magit-confirm 'delete-branch-on-remote
@@ -958,7 +991,7 @@ Also rename the respective reflog file."
   :scope #'magit--read-branch-scope
   :variable "branch.%s.rebase"
   :fallback "pull.rebase"
-  :choices '("true" "false")
+  :choices '("true" "merges" "interactive" "false")
   :default "false")
 
 (transient-define-infix magit-branch.<branch>.pushRemote ()
@@ -971,7 +1004,7 @@ Also rename the respective reflog file."
 (transient-define-infix magit-pull.rebase ()
   :class 'magit--git-variable:choices
   :variable "pull.rebase"
-  :choices '("true" "false")
+  :choices '("true" "merges" "interactive" "false")
   :default "false")
 
 (transient-define-infix magit-remote.pushDefault ()

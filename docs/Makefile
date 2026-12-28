@@ -18,8 +18,8 @@ ORG_EVAL += --load ol-man --eval "(progn $$ORG_MAN_EXPORT)"
 ORG_EVAL += --eval "(setq indent-tabs-mode nil)"
 ORG_EVAL += --eval "(setq org-src-preserve-indentation nil)"
 ORG_EVAL += --eval "\
-(defun org-texinfo--sanitize-content (text)\
-  (replace-regexp-in-string \"[@@{}]\" \"@@\\&\" text))"
+(define-advice org-texinfo--sanitize-content (:override (text))\
+  (replace-regexp-in-string \"[@{}]\" \"@\\\\&\" text))"
 ORG_EVAL += --funcall org-texinfo-export-to-texinfo
 
 redo-docs:
@@ -72,7 +72,7 @@ HTML_FIXUP_MENU   = '/<\/body>/i<div id="s-css-s--menu"><\/div>'
 
 %.pdf: %.texi
 	@printf "Generating $@\n"
-	@texi2pdf --clean $< > /dev/null
+	@$(TEXI2PDF) --clean $< > /dev/null
 
 %.epub: %.texi
 	@printf "Generating $@\n"
@@ -101,7 +101,7 @@ clean:
 	@printf " Cleaning docs/*...\n"
 	@$(RMDIR) dir $(INFOPAGES) $(HTMLFILES) $(HTMLDIRS) $(PDFFILES)
 	@$(RMDIR) $(EPUBFILES) $(EPUBTRASH)
-	@$(RMDIR) $(GENSTATS_DIR)
+	@$(RMDIR) $(GITSTATS_DIR)
 
 ## Release management ################################################
 

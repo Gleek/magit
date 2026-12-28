@@ -66,7 +66,7 @@ the prefix argument."
 (transient-define-prefix magit-patch-create (range args files)
   "Create patches for the commits in RANGE.
 When a single commit is given for RANGE, create a patch for the
-changes introduced by that commit (unlike 'git format-patch'
+changes introduced by that commit (unlike \"git format-patch\"
 which creates patches for all commits that are reachable from
 `HEAD' but not from the specified commit)."
   :man-page "git-format-patch"
@@ -101,13 +101,16 @@ which creates patches for all commits that are reachable from
   (interactive
     (if (not (eq transient-current-command 'magit-patch-create))
         (list nil nil nil)
-      (cons (if-let ((revs (magit-region-values 'commit t)))
-                (concat (car (last revs)) "^.." (car revs))
-              (let ((range (magit-read-range-or-commit
-                            "Create patches for range or commit")))
-                (if (string-search ".." range)
-                    range
-                  (format "%s~..%s" range range))))
+      (cons (cond-let
+              ([revs (magit-region-values 'commit)]
+               (if (length> revs 1)
+                   (concat (car (last revs)) "^.." (car revs))
+                 (format "%s^..%s" (car revs) (car revs))))
+              ([range (magit-read-range-or-commit
+                       "Create patches for range or commit")]
+               (if (string-search ".." range)
+                   range
+                 (format "%s^..%s" range range))))
             (let ((args (transient-args 'magit-patch-create)))
               (list (seq-filter #'stringp args)
                     (cdr (assoc "--" args)))))))
